@@ -1,0 +1,12 @@
+{
+  "name": "CFLZ UI Manager (REPLACE-customer)",
+  "url": "https://REPLACE.example.com",
+  "description": "Reads one Cloudflare Landing Zone management repo and opens pull requests for module version bumps.",
+  "public": false,
+  "default_permissions": {
+    "contents": "write",
+    "pull_requests": "write",
+    "metadata": "read"
+  },
+  "default_events": []
+}

@@ -1,0 +1,12 @@
+# Copy to .dev.vars (git-ignored) for `npm run dev`. Restart the dev server after changing it.
+# DEV_AUTH_EMAIL skips Cloudflare Access; the Worker honours it only on localhost / 127.0.0.1.
+DEV_AUTH_EMAIL=dev@localhost
+ADMIN_EMAILS=dev@localhost
+
+# Optional: point at a real (test) management repo. Without these, /api/overview reports a config error;
+# use ?mock=1 to work on the UI without GitHub.
+# GITHUB_OWNER=
+# GITHUB_REPO=
+# GITHUB_APP_ID=
+# GITHUB_INSTALLATION_ID=
+# GITHUB_APP_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"

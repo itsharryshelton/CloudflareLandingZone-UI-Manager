@@ -1,0 +1,89 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer push waits rather than cancelling a deploy halfway.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Add required reviewers to this environment (Settings > Environments > production)
+    # and limit it to the main branch. See docs/SETUP.md.
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Check
+        run: |
+          npm run typecheck
+          npm test
+
+      # The Cloudflare Vite plugin (v2) reads cloudflare.config.ts and writes the Worker, its assets and
+      # the resolved config to .cloudflare/output. `cf deploy --prebuilt` uploads exactly this build.
+      # The cf CLI comes from package-lock.json, so CI runs the same version as local dev.
+      - name: Build
+        run: npm run build
+
+      - name: Check config
+        id: config
+        run: |
+          db_id=$(node -e 'const c=require("./.cloudflare/output/v1/workers/default/worker.config.json"); process.stdout.write(c.env?.DB?.id ?? "")')
+          if [ -z "$db_id" ] || grep -q 'REPLACE' .cloudflare/output/v1/workers/default/worker.config.json; then
+            echo "::error::cloudflare.config.ts still has REPLACE values or no D1 database id. See docs/SETUP.md step 8."
+            exit 1
+          fi
+          echo "db_id=$db_id" >> "$GITHUB_OUTPUT"
+
+      - name: Check GitHub App private key
+        env:
+          GITHUB_APP_PRIVATE_KEY: ${{ secrets.GITHUB_APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "$GITHUB_APP_PRIVATE_KEY" ]; then
+            echo "::error::The GITHUB_APP_PRIVATE_KEY secret is not set on the production environment."
+            exit 1
+          fi
+          if ! printf '%s\n' "$GITHUB_APP_PRIVATE_KEY" | head -n 1 | grep -q -- '-----BEGIN PRIVATE KEY-----'; then
+            echo "::error::GITHUB_APP_PRIVATE_KEY must be PKCS#8 (BEGIN PRIVATE KEY). Convert it with openssl pkcs8 -topk8 -nocrypt, see docs/SETUP.md."
+            exit 1
+          fi
+
+      # `cf d1 migrations apply` takes the database ID and applies to the remote database by default.
+      # It uses the same bookkeeping table as Wrangler (d1_migrations).
+      - name: Apply D1 migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DB_ID: ${{ steps.config.outputs.db_id }}
+        run: npx cf d1 migrations apply "$DB_ID" --dir migrations
+
+      # The private key is uploaded with the new Worker version (--secrets-file), so the secret and the
+      # code change together. The file lives in the runner's temp dir and is removed afterwards.
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GITHUB_APP_PRIVATE_KEY: ${{ secrets.GITHUB_APP_PRIVATE_KEY }}
+        run: |
+          secrets_file="$RUNNER_TEMP/worker-secrets.json"
+          trap 'rm -f "$secrets_file"' EXIT
+          node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ GITHUB_APP_PRIVATE_KEY: process.env.GITHUB_APP_PRIVATE_KEY }), { mode: 0o600 })' "$secrets_file"
+          npx cf deploy --prebuilt --secrets-file "$secrets_file"
